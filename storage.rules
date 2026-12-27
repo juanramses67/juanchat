@@ -1,0 +1,19 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function roomMember(roomId) {
+      return request.auth != null
+        && request.auth.uid in firestore.get(
+          /databases/(default)/documents/rooms/$(roomId)
+        ).data.memberIds;
+    }
+
+    match /rooms/{roomId}/{userId}/{fileName} {
+      allow read: if roomMember(roomId);
+      allow write: if roomMember(roomId)
+        && request.auth.uid == userId
+        && request.resource.size <= 25 * 1024 * 1024
+        && request.resource.contentType.matches('^(image|audio)/.*$');
+    }
+  }
+}

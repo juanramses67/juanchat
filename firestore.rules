@@ -1,0 +1,126 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn();
+      allow create, update: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['uid', 'email', 'displayName', 'updatedAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email is string
+        && request.resource.data.displayName is string;
+      allow delete: if false;
+
+      match /contacts/{contactId} {
+        allow read: if signedIn() && request.auth.uid == userId;
+        allow create, update: if signedIn()
+          && request.auth.uid == userId
+          && request.resource.data.keys().hasOnly(['name', 'email', 'uid', 'createdAt'])
+          && request.resource.data.name is string
+          && request.resource.data.email is string
+          && (request.resource.data.uid == null || request.resource.data.uid is string);
+        allow delete: if signedIn() && request.auth.uid == userId;
+      }
+    }
+
+    function roomMember(roomId) {
+      return signedIn()
+        && request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberIds;
+    }
+
+    match /rooms/{roomId} {
+      allow get: if signedIn()
+        && (!exists(/databases/$(database)/documents/rooms/$(roomId))
+          || request.auth.uid in resource.data.memberIds);
+      allow list: if signedIn() && request.auth.uid in resource.data.memberIds;
+      allow create: if signedIn()
+        && request.resource.data.memberIds is list
+        && request.resource.data.memberIds.size() == 2
+        && request.resource.data.memberIds[0] != request.resource.data.memberIds[1]
+        && request.auth.uid in request.resource.data.memberIds
+        && request.resource.data.keys().hasOnly(['memberIds', 'createdAt']);
+      allow update, delete: if false;
+
+      match /messages/{messageId} {
+        allow read: if roomMember(roomId);
+        allow create: if roomMember(roomId)
+          && request.resource.data.keys().hasOnly([
+            'senderId', 'type', 'text', 'fileUrl', 'fileName', 'fileType', 'createdAt'
+          ])
+          && request.resource.data.senderId == request.auth.uid
+          && (!('type' in request.resource.data) || request.resource.data.type in ['text', 'sticker'])
+          && request.resource.data.text is string
+          && request.resource.data.text.size() <= (
+            'type' in request.resource.data && request.resource.data.type == 'sticker' ? 32 : 4000
+          )
+          && (request.resource.data.fileUrl == null || request.resource.data.fileUrl is string)
+          && (request.resource.data.fileName == null || request.resource.data.fileName is string)
+          && (request.resource.data.fileType == null || request.resource.data.fileType.matches('^(image|audio)/.*$'))
+          && ('type' in request.resource.data && request.resource.data.type == 'sticker'
+            ? request.resource.data.text.size() > 0 && request.resource.data.fileUrl == null
+            : request.resource.data.text.size() > 0 || request.resource.data.fileUrl is string);
+        allow update, delete: if false;
+      }
+    }
+
+    match /users/{userId}/notificationTokens/{tokenId} {
+      allow create, update: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['token', 'updatedAt'])
+        && request.resource.data.token is string
+        && request.resource.data.token.size() <= 4096;
+      allow read: if false;
+      allow delete: if signedIn() && request.auth.uid == userId;
+    }
+
+    match /calls/{callId} {
+      function callParticipant() {
+        return signedIn()
+          && (request.auth.uid == resource.data.callerId || request.auth.uid == resource.data.calleeId);
+      }
+
+      allow read: if signedIn()
+        && (request.auth.uid == resource.data.callerId || request.auth.uid == resource.data.calleeId);
+      allow create: if signedIn()
+        && request.resource.data.callerId == request.auth.uid
+        && request.resource.data.calleeId is string
+        && request.resource.data.calleeId != request.auth.uid
+        && request.resource.data.mode in ['audio', 'video']
+        && request.resource.data.status == 'ringing'
+        && request.resource.data.keys().hasOnly(['callerId', 'calleeId', 'mode', 'status', 'createdAt']);
+      allow update: if callParticipant() && (
+        (request.auth.uid == resource.data.callerId
+          && resource.data.status == 'ringing'
+          && !('offer' in resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['offer']))
+        || (request.auth.uid == resource.data.calleeId
+          && resource.data.status == 'ringing'
+          && request.resource.data.status == 'active'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answer', 'status']))
+        || (request.resource.data.status in ['rejected', 'ended']
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
+      );
+      allow delete: if false;
+
+      match /{candidateCollection}/{candidateId} {
+        function ownsCandidateCollection() {
+          return (candidateCollection == 'callerCandidates'
+              && request.auth.uid == get(/databases/$(database)/documents/calls/$(callId)).data.callerId)
+            || (candidateCollection == 'calleeCandidates'
+              && request.auth.uid == get(/databases/$(database)/documents/calls/$(callId)).data.calleeId);
+        }
+        allow read: if signedIn()
+          && (request.auth.uid == get(/databases/$(database)/documents/calls/$(callId)).data.callerId
+            || request.auth.uid == get(/databases/$(database)/documents/calls/$(callId)).data.calleeId);
+        allow create: if signedIn()
+          && candidateCollection in ['callerCandidates', 'calleeCandidates']
+          && ownsCandidateCollection();
+        allow update, delete: if false;
+      }
+    }
+  }
+}
